@@ -39,3 +39,13 @@ github_token
 __pycache__/
 .vscode/
 .idea/
+
+# Third-party tools and working data
+tools/external/
+work/
+*.dds
+*.nut
+*.exe
+*.zip
+*.orig
+*.bak

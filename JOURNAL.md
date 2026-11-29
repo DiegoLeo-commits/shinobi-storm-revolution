@@ -67,3 +67,28 @@ what was measured, what failed, and the next step. No secrets in this file.
   docs/roadmap/journal. Token kept outside the repo with mode 600.
 - Next: CPK/XFBIN asset pipeline; test translation of the main menu and copyright
   line; rename experiments; then 60 fps frame generation, Android, netplay.
+
+## 2026-11-29 — Session 3: first translated menu texture
+
+- Corrected the CRI `@UTF` parser: header layout is `version u16` +
+  `rows_offset u16(+8)`, `strings_offset u32(+8)`, `data_offset u32(+8)`;
+  column flags use `0x10` name, `0x20` default, `0x40` row; the TOC is a `TOC `
+  packet with `@UTF` at `+0x10`.
+- `data.cpk`: 5,125 files (spc/rpg/effect/stage). `dataRegion.cpk`: 5,039 files
+  with `data/ui/...` and `data/message/XENON/<lang>/messageInfo.bin.xfbin`.
+- Large text assets are **nested CPKs** with an ITOC, splitting an XFBIN into
+  128 KiB parts. Compressed parts use CRILAYLA; the first part of
+  `adv_startmenu` decompresses to a valid `NUCC` XFBIN (649,164 B).
+- Menu labels are **textures**, not strings: the XFBIN has
+  `nuccChunkTexture` chunks with NTP3/GIDX textures.
+- Extracted `data/ui/adv/eng/adv_menuitem_text_title_r00.xfbin` (direct NUCC,
+  35,272 B) and exported its NTP3: **512×68 DXT5**, text “Item List”.
+- Pipeline: `nut_tools.exe` (wine) XFBIN→DDS; edit PNG; `texconv.exe` PNG→DXT5;
+  `nut_tools.exe` DDS→NUT (same 34,912 B); `xfbin_lib` replaces the NUT chunk
+  (same 35,272 B). NUT headers match except the texture data.
+- Translated “Item List” → **“LISTA DE OBJETOS”** (DejaVu Sans Bold, transparent
+  background). Patched `game/data/sim/dataRegion.cpk` at offset 296,873,984
+  (backup `work/backup/dataRegion.cpk.orig`); the patched XFBIN slice hash
+  matches; the game launches and renders.
+- Next: main menu textures (`adv_startmenu`, nested CPK), copyright 2026,
+  `messageInfo` string tables, and style parity with the original brush font.
