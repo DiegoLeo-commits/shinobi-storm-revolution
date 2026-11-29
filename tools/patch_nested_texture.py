@@ -18,7 +18,7 @@ Commands
   apply    patch one texture (nested or direct), backup + manifest + verify
   verify   compare the current slot with the backup and the supplied image
   revert   restore the backed-up original slot
-  batch    apply a JSON list of jobs with one outer-CPK TOC read
+  batch    apply a JSON job list, one grouped rebuild per outer entry
 
 Examples
   python3 tools/patch_nested_texture.py render --out work/fanmade/fanmade.png
@@ -143,11 +143,14 @@ def prepare_dds(image: Path, workdir: Path, mips: int) -> Path:
         die(f"missing {texconv}")
     workdir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, WINEDEBUG="-all")
+    # texconv parses any argument beginning with "/" as an option, so pass
+    # paths relative to the workdir instead of Unix absolute paths.
     subprocess.run(
         ["wine", str(texconv), "-f", "DXT5", "-m", str(mips), "-y",
-         "-o", str(workdir), str(image)],
+         "-o", ".", image.name],
         check=True,
         env=env,
+        cwd=workdir,
     )
     dds = workdir / (image.stem + ".dds")
     if not dds.exists():
@@ -206,7 +209,7 @@ def splice_texture(full: bytes, texture: str, pixel: bytes):
     if len(pixel) > len(fd):
         die(f"DDS pixel data {len(pixel)} B exceeds texture file_data {len(fd)} B")
     header_len = len(fd) - len(pixel)
-    if header_len <= 0 or header_len > 256:
+    if header_len <= 0 or header_len > 4096:
         die(
             f"implausible NUT header length {header_len} "
             f"(file_data {len(fd)}, pixel {len(pixel)}); wrong mips/format?"
@@ -307,6 +310,140 @@ def write_slot(outer: Path, offset: int, data: bytes, fsync: bool) -> None:
             os.fsync(f.fileno())
 
 
+def apply_group(
+    outer: Path,
+    c,
+    jobs: list[dict],
+    workdir: Path,
+    backup_dir: Path,
+    dry_run: bool,
+    fsync: bool,
+) -> dict:
+    """Patch every texture named by jobs inside ONE outer entry in a single pass.
+
+    Applying textures one job at a time would rebuild the slot from the original
+    backup each time and silently discard earlier textures. All jobs therefore
+    share one source XFBIN, one rebuild, and one slot write.
+    """
+    if not jobs:
+        die("no patch jobs")
+    entry_dir = jobs[0]["entry_dir"]
+    entry_name = jobs[0]["entry_name"]
+    for job in jobs:
+        if (job["entry_dir"], job["entry_name"]) != (entry_dir, entry_name):
+            die("apply_group jobs must target the same outer entry")
+    if not outer.exists():
+        die(f"outer CPK not found: {outer}")
+    workdir.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    patches = []
+    seen = set()
+    for job in jobs:
+        texture = job["texture"]
+        if texture in seen:
+            die(f"texture {texture!r} listed twice for {entry_dir}/{entry_name}")
+        seen.add(texture)
+        image = Path(job["image"])
+        dds = prepare_dds(image, workdir, int(job.get("mips", DEFAULT_MIPS)))
+        dds_bytes, dw, dh, dmips, pixel = read_dds(dds)
+        log(f"{texture}: DDS {dds.name} {dw}x{dh} {dmips} mips, pixel {len(pixel)} B")
+        patches.append({
+            "texture": texture,
+            "image": str(image),
+            "dds": str(dds),
+            "mips": dmips,
+            "dds_sha256": sha256(dds_bytes),
+            "pixel": pixel,
+        })
+
+    backups = {str(job["backup"]) for job in jobs if job.get("backup")}
+    if len(backups) > 1:
+        die("apply_group jobs must agree on one backup path")
+    backup = Path(backups.pop()) if backups else backup_for(
+        backup_dir, entry_dir, entry_name
+    )
+    manifests = {str(job["manifest"]) for job in jobs if job.get("manifest")}
+    if len(manifests) > 1:
+        die("apply_group jobs must agree on one manifest path")
+    manifest_override = manifests.pop() if manifests else None
+
+    entry = read_outer_entry(c, entry_dir, entry_name)
+    slot = entry.filesize
+    offset = entry.fileoffset
+    current = read_slot(outer, entry)
+    if backup.exists():
+        source = backup.read_bytes()
+        log(f"original slot from backup {backup}")
+    else:
+        source = current
+        backup.write_bytes(current)
+        log(f"backed up original slot to {backup}")
+
+    mode, full, parts, blobs, nested_orig = decompress_source(source, workdir)
+    if mode == "nested" and len(full) != entry.extractsize:
+        die(f"nested XFBIN {len(full)} != outer extractsize {entry.extractsize}")
+    new_full = full
+    for p in patches:
+        new_full, old_fd, header_len = splice_texture(
+            new_full, p["texture"], p.pop("pixel")
+        )
+        p["nut_header_len"] = header_len
+        p["file_data_len"] = len(old_fd)
+        log(
+            f"{mode} {entry_dir}/{entry_name}:{p['texture']} file_data "
+            f"{len(old_fd)} B, NUT header {header_len} B preserved"
+        )
+    new_slot = build_new_slot(
+        mode, full, parts, blobs, nested_orig, new_full, slot, workdir
+    )
+
+    manifest = {
+        "outer_cpk": str(outer),
+        "entry_dir": entry_dir,
+        "entry_name": entry_name,
+        "mode": mode,
+        "offset": offset,
+        "slot": slot,
+        "extractsize": entry.extractsize,
+        "backup": str(backup),
+        "patches": patches,
+        "new_slot_sha256": sha256(new_slot),
+        "new_full_sha256": sha256(new_full),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    if len(patches) == 1:
+        # Keep the legacy single-texture keys so old manifests/scripts still read.
+        p = patches[0]
+        manifest.update({
+            "texture": p["texture"],
+            "image": p["image"],
+            "dds": p["dds"],
+            "mips": p["mips"],
+            "dds_sha256": p["dds_sha256"],
+            "nut_header_len": p["nut_header_len"],
+        })
+    mpath = Path(manifest_override) if manifest_override else manifest_for(
+        workdir, entry_dir, entry_name
+    )
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    mpath.write_text(json.dumps(manifest, indent=2) + "\n")
+    log(f"manifest {mpath} ({len(patches)} texture(s))")
+
+    if dry_run:
+        log("dry-run: outer CPK not modified")
+        return manifest
+    if is_already(current, new_slot, mode):
+        log("outer slot already contains these patches; nothing to write")
+        return manifest
+    write_slot(outer, offset, new_slot, fsync)
+    check = read_slot(outer, entry)
+    if check != new_slot:
+        die("outer slot verification failed after write")
+    log("outer slot patched and verified")
+    return manifest
+
+
 def apply_one(
     outer: Path,
     c,
@@ -322,77 +459,23 @@ def apply_one(
     backup_override: str | None = None,
     manifest_override: str | None = None,
 ) -> dict:
-    if not outer.exists():
-        die(f"outer CPK not found: {outer}")
-    workdir.mkdir(parents=True, exist_ok=True)
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    dds = prepare_dds(Path(image), workdir, mips)
-    dds_bytes, dw, dh, dmips, pixel = read_dds(dds)
-    log(f"DDS {dds.name} {dw}x{dh} {dmips} mips, pixel {len(pixel)} B")
-
-    entry = read_outer_entry(c, entry_dir, entry_name)
-    slot = entry.filesize
-    offset = entry.fileoffset
-    current = read_slot(outer, entry)
-    backup = Path(backup_override) if backup_override else backup_for(
-        backup_dir, entry_dir, entry_name
+    return apply_group(
+        outer,
+        c,
+        [{
+            "entry_dir": entry_dir,
+            "entry_name": entry_name,
+            "texture": texture,
+            "image": str(image),
+            "mips": mips,
+            "backup": backup_override,
+            "manifest": manifest_override,
+        }],
+        workdir,
+        backup_dir,
+        dry_run,
+        fsync,
     )
-    if backup.exists():
-        source = backup.read_bytes()
-        log(f"original slot from backup {backup}")
-    else:
-        source = current
-        backup.write_bytes(current)
-        log(f"backed up original slot to {backup}")
-
-    mode, full, parts, blobs, nested_orig = decompress_source(source, workdir)
-    if mode == "nested" and len(full) != entry.extractsize:
-        die(f"nested XFBIN {len(full)} != outer extractsize {entry.extractsize}")
-    new_full, old_fd, header_len = splice_texture(full, texture, pixel)
-    log(
-        f"{mode} {entry_dir}/{entry_name}:{texture} file_data {len(old_fd)} B, "
-        f"NUT header {header_len} B preserved"
-    )
-    new_slot = build_new_slot(mode, full, parts, blobs, nested_orig, new_full, slot, workdir)
-
-    manifest = {
-        "outer_cpk": str(outer),
-        "entry_dir": entry_dir,
-        "entry_name": entry_name,
-        "texture": texture,
-        "mode": mode,
-        "offset": offset,
-        "slot": slot,
-        "extractsize": entry.extractsize,
-        "backup": str(backup),
-        "image": str(image),
-        "dds": str(dds),
-        "mips": mips,
-        "dds_sha256": sha256(dds_bytes),
-        "new_slot_sha256": sha256(new_slot),
-        "new_full_sha256": sha256(new_full),
-        "nut_header_len": header_len,
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-    }
-    mpath = Path(manifest_override) if manifest_override else manifest_for(
-        workdir, entry_dir, entry_name
-    )
-    mpath.parent.mkdir(parents=True, exist_ok=True)
-    mpath.write_text(json.dumps(manifest, indent=2) + "\n")
-    log(f"manifest {mpath}")
-
-    if dry_run:
-        log("dry-run: outer CPK not modified")
-        return manifest
-    if is_already(current, new_slot, mode):
-        log("outer slot already contains this patch; nothing to write")
-        return manifest
-    write_slot(outer, offset, new_slot, fsync)
-    check = read_slot(outer, entry)
-    if check != new_slot:
-        die("outer slot verification failed after write")
-    log("outer slot patched and verified")
-    return manifest
 
 
 def verify_one(
@@ -400,21 +483,26 @@ def verify_one(
     c,
     entry_dir: str,
     entry_name: str,
-    texture: str,
-    image: Path,
+    patches: list[dict],
     backup: Path,
     workdir: Path,
-    mips: int,
+    default_mips: int,
 ) -> None:
     if not backup.exists():
         die(f"backup not found: {backup}")
+    if not patches:
+        die("no textures to verify")
     workdir.mkdir(parents=True, exist_ok=True)
     entry = read_outer_entry(c, entry_dir, entry_name)
     current = read_slot(outer, entry)
     original = backup.read_bytes()
-    if len(current) != entry.filesize or len(original) != entry.filesize:
-        die("current/backup slot sizes do not match the outer entry")
     mode = original[:4]
+    if len(current) != entry.filesize:
+        die(f"current slot {len(current)} B != outer entry {entry.filesize} B")
+    # A nested CPK may have been repacked since the original slot was backed up,
+    # so the outer slot sizes can differ while the decompressed XFBIN is the same.
+    if mode == DIRECT_MAGIC and len(original) != entry.filesize:
+        die(f"direct backup {len(original)} B != outer entry {entry.filesize} B")
     if mode == NESTED_MAGIC:
         curdir = workdir / "verify_current.cpk"
         origdir = workdir / "verify_orig.cpk"
@@ -426,25 +514,27 @@ def verify_one(
         current_full, orig_full = current, original
     else:
         die(f"unsupported backup magic {mode!r}")
-    dds = prepare_dds(Path(image), workdir, mips)
-    _dds_bytes, _dw, _dh, _dm, pixel = read_dds(dds)
-    current_fd, current_pos = find_file_data(current_full, texture)
-    orig_fd, orig_pos = find_file_data(orig_full, texture)
-    header_len = len(orig_fd) - len(pixel)
-    if header_len <= 0:
-        die(f"image pixel {len(pixel)} B larger than original file_data")
+
     checks = {
         "same XFBIN size": len(current_full) == len(orig_full),
-        "same file_data offset": current_pos == orig_pos,
-        "NUT header preserved": current_fd[:header_len] == orig_fd[:header_len],
-        "pixel data equals DDS": current_fd[header_len:] == pixel,
-        "rest of XFBIN unchanged": (
-            current_full[:current_pos] == orig_full[:orig_pos]
-            and current_full[current_pos + len(current_fd):]
-            == orig_full[orig_pos + len(orig_fd):]
-        ),
         "slot size matches outer entry": len(current) == entry.filesize,
     }
+    expected = orig_full
+    for p in patches:
+        texture = p["texture"]
+        dds = prepare_dds(Path(p["image"]), workdir, int(p.get("mips", default_mips)))
+        _dds_bytes, _dw, _dh, _dm, pixel = read_dds(dds)
+        try:
+            expected, old_fd, header_len = splice_texture(expected, texture, pixel)
+            current_fd, _ = find_file_data(current_full, texture)
+            orig_fd, _ = find_file_data(orig_full, texture)
+        except SystemExit as exc:
+            die(f"{texture}: {exc}")
+        checks[f"{texture}: NUT header preserved"] = (
+            current_fd[:header_len] == orig_fd[:header_len]
+        )
+        checks[f"{texture}: pixel data equals DDS"] = current_fd[header_len:] == pixel
+    checks["current XFBIN equals original + all patches"] = current_full == expected
     if mode == NESTED_MAGIC:
         checks["nested slot padding is zero"] = (
             set(current[len(current.rstrip(b"\0")):]) == {0}
@@ -453,7 +543,10 @@ def verify_one(
         print(("PASS " if ok else "FAIL ") + name)
     if not all(checks.values()):
         die("verification failed")
-    log(f"verified {mode} {entry_dir}/{entry_name}:{texture} header {header_len} B")
+    log(
+        f"verified {mode} {entry_dir}/{entry_name}: "
+        f"{len(patches)} texture(s) ({', '.join(p['texture'] for p in patches)})"
+    )
 
 
 def revert_one(outer: Path, c, entry_dir: str, entry_name: str, backup: Path) -> None:
@@ -517,27 +610,34 @@ def cmd_verify(args) -> None:
         m = json.loads(mpath.read_text())
         outer = Path(m["outer_cpk"])
         entry_dir, entry_name = m["entry_dir"], m["entry_name"]
-        texture = m["texture"]
         backup = Path(m["backup"])
-        image = Path(args.image or m["image"])
         workdir = Path(args.workdir or mpath.parent)
-        mips = int(m.get("mips", args.mips))
+        patches = m.get("patches")
+        if not patches:
+            patches = [{
+                "texture": m["texture"],
+                "image": m["image"],
+                "mips": m.get("mips", args.mips),
+            }]
+        patches = [dict(p) for p in patches]
+        if args.image:
+            if len(patches) != 1:
+                die("--image only overrides a single-texture manifest")
+            patches[0]["image"] = args.image
     else:
         outer = Path(args.outer_cpk)
         entry_dir, entry_name = args.entry_dir, args.entry_name
-        texture = args.texture
         if not args.backup:
             die("pass --manifest or --backup")
         backup = Path(args.backup)
         if not args.image:
             die("pass --image")
-        image = Path(args.image)
         workdir = Path(args.workdir or ROOT / "work" / "patch_nested")
-        mips = args.mips
+        patches = [{"texture": args.texture, "image": args.image, "mips": args.mips}]
     c = cpk.readCPK(str(outer))
     if c is None:
         die(f"cannot read outer CPK: {outer}")
-    verify_one(outer, c, entry_dir, entry_name, texture, image, backup, workdir, mips)
+    verify_one(outer, c, entry_dir, entry_name, patches, backup, workdir, args.mips)
 
 
 def cmd_revert(args) -> None:
@@ -574,17 +674,28 @@ def cmd_batch(args) -> None:
     jobs = spec.get("jobs") or []
     if not jobs:
         die("jobs file contains no jobs")
-    results = []
+    # Group by outer entry: every texture of one XFBIN must be spliced into the
+    # same source XFBIN before the single rebuild/write, otherwise later jobs
+    # rebuild from the original backup and drop earlier translations.
+    groups: dict[tuple[str, str], list[dict]] = {}
     for job in jobs:
-        log(f"job {job['entry_dir']}/{job['entry_name']}:{job['texture']}")
+        job.setdefault("mips", mips)
+        groups.setdefault((job["entry_dir"], job["entry_name"]), []).append(job)
+    results = []
+    for (entry_dir, entry_name), group in groups.items():
+        log(
+            f"entry {entry_dir}/{entry_name}: "
+            f"{len(group)} texture(s) in one pass"
+        )
         results.append(
-            apply_one(
-                outer, c, job["entry_dir"], job["entry_name"], job["texture"],
-                Path(job["image"]), workdir, backup_dir, int(job.get("mips", mips)),
-                dry_run, args.fsync, job.get("backup"), job.get("manifest"),
+            apply_group(
+                outer, c, group, workdir, backup_dir, dry_run, args.fsync,
             )
         )
-    log(f"batch complete: {len(results)} job(s), dry_run={dry_run}")
+    log(
+        f"batch complete: {len(results)} entry/entries, "
+        f"{len(jobs)} texture(s), dry_run={dry_run}"
+    )
 
 
 def add_common(p: argparse.ArgumentParser, image: bool = False) -> None:

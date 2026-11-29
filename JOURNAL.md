@@ -117,3 +117,38 @@ what was measured, what failed, and the next step. No secrets in this file.
   alpha) applied to `title_logoright00`; the tool now normalizes palette/indexed
   PNGs to RGBA with `ffmpeg` before `texconv`; game title verified. A new color
   version is pending.
+
+## 2026-11-29 — Session 4: mode selector translated and verified in game
+
+### Tooling fixes
+
+- `patch_nested_texture.py` `batch` now groups jobs by outer entry and splices
+  every texture into one source XFBIN before the single rebuild/write. The old
+  per-job path rebuilt from the original backup each time and silently kept only
+  the last texture. `verify --manifest` now accepts grouped manifests and
+  reconstructs the expected XFBIN from all patches.
+- `prepare_dds` runs `texconv` with relative paths and `cwd=workdir`; texconv
+  parses any argument beginning with `/` as an option, so absolute Unix paths
+  failed with `Unknown option`.
+
+### Mode selector textures
+
+- Entry: `data/ui/modesel/eng/modesel_ui_text_r00.xfbin` (nested CPK, outer
+  `dataRegion.cpk` offset from the TOC).
+- Patched all nine textures: `modesel_text_gamemode`, the four mode titles, and
+  their four shadows. Backgrounds are transparent RGBA; original NUT headers
+  are preserved.
+- Free Battle needed a smaller one-line `BATALLA LIBRE` (font 44) to stay inside
+  the title region; Escapadas needed `ESCAPADAS` / `NINJA` in the right half of
+  the texture to avoid the game's horizontal wrap seam. Both shadows are fully
+  transparent for these two modes; the white shadow silhouette caused the
+  duplicate/edge artifacts.
+- `final.json` verify: 9/9 header preserved, pixel data equals DDS, current
+  XFBIN equals original + all patches, nested slot padding zero. In-game:
+  `out/small_free.png` (BATALLA LIBRE, no clip) and
+  `out/cycle_3.png` (ESCAPADAS NINJA, no split).
+
+### Next
+
+- Shared footer controls (`Save`, `Options`, `Confirm`, `Return to the Title
+  screen`) and the mode description string tables are still English.

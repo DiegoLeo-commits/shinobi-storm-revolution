@@ -98,6 +98,12 @@ For many textures use a jobs file:
 python3 tools/patch_nested_texture.py batch --jobs jobs.json --dry-run
 ```
 
+Jobs that target the same outer entry are spliced into one source XFBIN and
+rebuilt once, so listing every texture of a menu is safe. Rebuilding per job
+would start from the original backup each time and silently drop earlier
+textures. `verify --manifest` accepts the grouped manifest and reconstructs the
+expected XFBIN from all recorded patches.
+
 The outer entry is resolved from its `dirname`/`filename` in the CPK TOC, so
 there are no hardcoded offsets. `verify` checks that the NUT header is
 preserved, the pixel data matches the DDS, and the rest of the XFBIN is
