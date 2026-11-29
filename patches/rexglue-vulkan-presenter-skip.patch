@@ -1,0 +1,18 @@
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index 23645eff..570832bb 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -1529,6 +1529,13 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+ }
+ 
+ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_drawers) {
++  // With the native renderer presenting, skip the SDK's own paint entirely.
++  // Presenting the hidden game window on Wayland can block while holding the
++  // shared Vulkan queue, deadlocking the GPU command processor's swap.
++  if (REXCVAR_QUERY(bool, vulkan_skip_rendering)) {
++    return PaintResult::kNotPresented;
++  }
++
+   // Begin the submission in place of the one not currently potentially used on
+   // the GPU.
+   uint64_t current_paint_submission_index =

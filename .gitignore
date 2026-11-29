@@ -1,0 +1,41 @@
+# Game data and generated recompiled code — never commit
+game/
+assets/
+runtime/assets/
+runtime/generated/
+runtime/out/
+out/
+build/
+
+# Game/container files
+*.iso
+*.7z
+*.xex
+*.cpk
+*.xfbin
+*.xzp
+*.nsh
+*.adx
+*.cpk.*
+
+# Working data
+work/
+extracted/
+*.log
+*.rdc
+*.png
+*.ppm
+*.raw
+
+# Secrets
+.env
+*.env
+*_token
+*_secret*
+github_token
+
+# Editors / OS
+.DS_Store
+__pycache__/
+.vscode/
+.idea/

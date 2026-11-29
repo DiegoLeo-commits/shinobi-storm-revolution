@@ -1,0 +1,69 @@
+# Engineering journal — Shinobi Storm: Revolution
+
+Running log. Newest entries at the bottom. Every session must append what was done,
+what was measured, what failed, and the next step. No secrets in this file.
+
+## 2026-11-29 — Session 1: from ISO verification to 30 fps
+
+### Game image
+
+- ISO: `Naruto Shippuden - Ultimate Ninja Storm Revolution (USA).iso`, XGD3,
+  8,738,846,720 bytes.
+- Extracted with an XDVDFS parser; file inside the image is `Default.xex`
+  (capital D), 11,776,000 bytes.
+- SHA-1 `c9c1cf1fc4d7a535542edb1aae19751d4ed7e090` → exact match with the
+  ReXGlue project requirement. MD5 `a66c3772f0b578c86b3dc7e043a05869`.
+- Full game extracted to `game/`: 170 files, 7.65 GiB.
+
+### Runtime
+
+- First attempted ReXGlue SDK `0.12.0`; the project is written for `0.10.0`
+  (`generated/rexglue.cmake` layout). Migrated CMake and sources, built, ran.
+- SDK 0.12 + 128 MiB battle arena crashed at boot:
+  `BaseHeap::Alloc over the title memory budget` → SIGSEGV writing guest `0x0`.
+  With `REVOLUTION_BATTLE_ARENA_MB=62` it ran at ~10 fps but the 62 MiB arena
+  is the known battle-loading failure.
+- Decision: reproduce the author's exact SDK, **`c94f5ebd`**
+  (`v0.10.0-2-gc94f5ebd`). Reverted the project to upstream HEAD, regenerated
+  `generated/rexglue.cmake` with `rexglue codegen`, rebuilt.
+- Result: 79 MB binary, **517 dispatch entries**, 128 MiB arena works, title and
+  menus render.
+
+### Native renderer and patches
+
+- Built XenosRecomp at pinned `990d03b2…`, applied
+  `tools/shaders/xenosrecomp-naruto.patch`, built with Clang.
+- Built shader cache with `tools/build-shaders.py`: 304 shaders initially.
+- Native-only mode needed the SDK setting `vulkan_skip_rendering`, which is not
+  in the public SDK. Found it in
+  `naruto-storm3-recomp/patches/rexglue-vulkan-skip-rendering.patch`, applied to
+  the SDK and rebuilt.
+- Native-only still deadlocked on Wayland: the SDK presenter presented the hidden
+  game window and held the Vulkan queue; the GPU swap waited on the same queue.
+  GDB showed `VulkanPresenter::PaintAndPresentImpl` vs
+  `VulkanCommandProcessor::EndSubmission`.
+- Added a presenter early-return when `vulkan_skip_rendering` is set
+  (`REXCVAR_QUERY(bool, vulkan_skip_rendering)`), rebuilt the runtime.
+- Result: stable native-only mode; **30.0 game frames/s** (game tick cap) with
+  173–339 draws/frame. Baseline emulated: 9.5 fps.
+
+### Shaders, playtest, crash
+
+- First native run: 225/228 shaders with SPIR-V. The 3 missing sprite shaders were
+  captured to `out/shaders/runtime/`; cache rebuilt (307 entries) → **228/228**.
+- Playtest 1 crashed after ~1m43s with
+  `[FATAL] Call to invalid or unregistered function at guest address 0x82615DD8`
+  (SIGABRT, exit 134). Added `0x82615DD8 = {}` to
+  `[entrypoint.functions]`, regenerated (517 entries), rebuilt.
+- Playtest 2: ~6m17s, 29.3–30.0 fps, 0 FATAL, clean exit 0, no new shader
+  captures. End-to-end play confirmed.
+
+## 2026-11-29 — Session 2: project organization
+
+- Created private GitHub repo `DiegoLeo-commits/shinobi-storm-revolution`.
+- Local repo at `~/Proyectos/ShinobiStormRevolution`.
+- Working public name: **Shinobi Storm: Revolution**.
+- Copied runtime source (without assets/generated/out), SDK patches, and created
+  docs/roadmap/journal. Token kept outside the repo with mode 600.
+- Next: CPK/XFBIN asset pipeline; test translation of the main menu and copyright
+  line; rename experiments; then 60 fps frame generation, Android, netplay.
