@@ -12,6 +12,7 @@ only for hooks and rendering; text/assets are handled here.
 | `external/xfbin_lib/` | Read/write CyberConnect2 XFBIN (`NUCC`) chunks |
 | `external/nut_tools/nut_tools.exe` | NTP3/NUT ↔ DDS (wine) |
 | `external/texconv.exe` | PNG → DXT1/3/5 DDS (wine) |
+| `patch_nested_texture.py` | Safe nested/direct XFBIN texture patcher (NUT header preserved; batch) |
 
 `tools/external/` is not committed (third-party clones/binaries).
 
@@ -49,6 +50,59 @@ wine tools/external/nut_tools/nut_tools.exe dds/edited.dds
 
 Keep a backup of any CPK before patching. Prefer same-size replacements for
 in-place patches; otherwise rebuild the TOC with `hacktools.cpk.repack`.
+
+## Safe texture patcher (nested + direct)
+
+`tools/patch_nested_texture.py` implements the safe pipeline learned from the
+title copyright. **Do not replace the whole NUT with `nut_tools DDS→NUT`**: the
+game needs the original NUT header, and changing it makes the title screen go
+black. The patcher keeps the original NUT header, splices only the DXT5 pixel
+data, byte-patches the XFBIN (no re-serialization), rebuilds nested CPKs with
+`hacktools.cpk.repack`, and writes the result into the original outer-CPK slot
+with zero padding. Direct `NUCC` entries are patched in place.
+
+```sh
+# render text (default: fan-made notice)
+python3 tools/patch_nested_texture.py render --out work/fanmade/title.png
+
+# dry-run: build + verify without touching the game data
+python3 tools/patch_nested_texture.py apply --image work/fanmade/title.png \
+  --backup work/backup/dataRegion_title_logo_NA.orig --dry-run
+
+# apply (backs up the slot; manifest under work/patch_nested/)
+python3 tools/patch_nested_texture.py apply --image work/fanmade/title.png \
+  --backup work/backup/dataRegion_title_logo_NA.orig
+
+# verify / revert
+python3 tools/patch_nested_texture.py verify --manifest work/patch_nested/<job>.json
+python3 tools/patch_nested_texture.py revert --manifest work/patch_nested/<job>.json
+```
+
+For many textures use a jobs file:
+
+```json
+{
+  "outer_cpk": "/path/to/game/data/sim/dataRegion.cpk",
+  "workdir": "work/patch_nested",
+  "backup_dir": "work/backup",
+  "dry_run": true,
+  "jobs": [
+    {"entry_dir": "data/ui/title/NA", "entry_name": "title_logo_r00.xfbin",
+     "texture": "title_logoright00", "image": "work/fanmade/title.png",
+     "backup": "work/backup/dataRegion_title_logo_NA.orig"}
+  ]
+}
+```
+
+```sh
+python3 tools/patch_nested_texture.py batch --jobs jobs.json --dry-run
+```
+
+The outer entry is resolved from its `dirname`/`filename` in the CPK TOC, so
+there are no hardcoded offsets. `verify` checks that the NUT header is
+preserved, the pixel data matches the DDS, and the rest of the XFBIN is
+untouched. CRILAYLA-compressed outer entries are rejected; extract/repack that
+CPK with `hacktools.cpk.repack` first. Do not patch while the game is running.
 
 ## Conventions
 

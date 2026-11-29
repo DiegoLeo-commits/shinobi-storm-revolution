@@ -92,3 +92,24 @@ what was measured, what failed, and the next step. No secrets in this file.
   matches; the game launches and renders.
 - Next: main menu textures (`adv_startmenu`, nested CPK), copyright 2026,
   `messageInfo` string tables, and style parity with the original brush font.
+
+## 2026-11-29 — Fan-made copyright (title logo)
+
+- The title copyright is the **`title_logoright00`** texture (1024×128 DXT5)
+  inside the nested CPK `data/ui/title/NA/title_logo_r00.xfbin` (outer
+  `dataRegion.cpk` id 157; slot 167,680 B; extracts 871,088 B).
+- First attempt replaced the NUT via `nut_tools DDS→NUT`; the game went black.
+  The loader expects the original 112-byte NUT header. Fix: keep the original
+  header and splice only the DDS pixel data; byte-patch the XFBIN; rebuild the
+  nested CPK with `hacktools.cpk.repack`; write it into the original slot with
+  zero padding (new nested 149,220 B ≤ 167,680 B).
+- Text: `FAN MADE - HECHO POR FANS` / `Creador detras: Leo` / `2026`
+  (DejaVu Serif Bold, white with black border).
+- Tool: `tools/patch_nested_texture.py` (`render`, `apply`, `verify`,
+  `revert`, `batch`); nested `CPK ` and direct `NUCC` entries; backup +
+  manifest + dry-run.
+- Verified: `verify` PASS (header preserved, pixel data matches, rest of XFBIN
+  unchanged, slot padding zero); the game's title screen shows the fan-made
+  text on the normal village scene. Capture:
+  `NarutoRevXbox/out/fanmade_splice.png`.
+- Next: batch the remaining UI textures; always keep the original NUT header.
