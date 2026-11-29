@@ -101,7 +101,9 @@ python3 tools/patch_nested_texture.py batch --jobs jobs.json --dry-run
 The outer entry is resolved from its `dirname`/`filename` in the CPK TOC, so
 there are no hardcoded offsets. `verify` checks that the NUT header is
 preserved, the pixel data matches the DDS, and the rest of the XFBIN is
-untouched. CRILAYLA-compressed outer entries are rejected; extract/repack that
+untouched. Palette/indexed PNGs (common from online editors) are normalized to
+RGBA with `ffmpeg` before `texconv`, so they can be used directly.
+CRILAYLA-compressed outer entries are rejected; extract/repack that
 CPK with `hacktools.cpk.repack` first. Do not patch while the game is running.
 
 ## Conventions

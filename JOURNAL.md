@@ -113,3 +113,7 @@ what was measured, what failed, and the next step. No secrets in this file.
   text on the normal village scene. Capture:
   `NarutoRevXbox/out/fanmade_splice.png`.
 - Next: batch the remaining UI textures; always keep the original NUT header.
+- 2026-11-29: Diego Leo's first `Copyright.png` (1024×128, black text with
+  alpha) applied to `title_logoright00`; the tool now normalizes palette/indexed
+  PNGs to RGBA with `ffmpeg` before `texconv`; game title verified. A new color
+  version is pending.

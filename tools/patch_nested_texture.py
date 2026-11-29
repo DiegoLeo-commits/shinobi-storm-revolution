@@ -129,6 +129,15 @@ def prepare_dds(image: Path, workdir: Path, mips: int) -> Path:
         return image
     if image.suffix.lower() != ".png":
         die("--image must be a .png or .dds")
+    # Normalize palette/indexed PNGs (common from online editors) to RGBA
+    # before texconv; texconv rejects some indexed PNGs with alpha.
+    rgba = workdir / (image.stem + "_rgba.png")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(image),
+         "-pix_fmt", "rgba", str(rgba)],
+        check=True,
+    )
+    image = rgba
     texconv = ROOT / "tools" / "external" / "texconv.exe"
     if not texconv.exists():
         die(f"missing {texconv}")
