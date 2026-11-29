@@ -152,3 +152,40 @@ what was measured, what failed, and the next step. No secrets in this file.
 
 - Shared footer controls (`Save`, `Options`, `Confirm`, `Return to the Title
   screen`) and the mode description string tables are still English.
+
+## 2026-11-29 — Session 5: movies, boot logos, and the opening timeline
+
+### Facts
+
+- `data/movie/opening.usm` is CRID/USM: MPEG-1 1280×720, 30 fps, **1290 frames
+  / 43.0 s**, two ADX 48 kHz stereo tracks. The opening scene advances on that
+  43.0 s boundary.
+- The boot publisher logos are seven 1280×720 **DXT1** textures in
+  `data/ui/boot_logo/boot_logo.xfbin`: `bandai`, `bng`, `cautions`, `cc2`,
+  `cesa`, `criware`, `dolby_digital`.
+- The player rejects 1920×1080 MPEG-1 (garbled diamonds/“P” frames). A 70 s /
+  2100-frame USM made the game exit. A shorter USM leaves a black wait until a
+  button press.
+
+### Final state
+
+- Replaced all seven boot-logo textures with black DXT1 1280×720; the boot
+  timeline remains but shows no publisher logos. `patch_nested_texture.py` now
+  accepts DXT1 as well as DXT5 and preserves the NUT headers.
+- Built the opening from the user's Leo clip and Xbox Dump clip, looped/trimmed
+  to exactly 43.0 s / 1290 frames at 1280×720 30 fps MPEG-1, 14 Mbps CBR with a
+  small dither, plus two ADX mode-3 tracks. USM 77 MB, within the original
+  89.8 MB slot.
+- Leo plays first, Xbox Dump second; the loop fills the original timeline. The
+  title screen appears automatically after 43 s, with no black button-wait.
+  Captures: `out/s43_5.png` (LEO), `out/s43_6.png` (Xbox Dump),
+  `out/s43_late_4.png` (title).
+- Tool: `tools/movie/replace_usm.py` patches a raw USM in a CPK, backs up the
+  current slot, writes the new USM, zeros the physical slot remainder, and
+  updates TOC `FileSize`/`ExtractSize` plus header `EnabledPackedSize`/
+  `EnabledDataSize`. Docs: `tools/movie/README.md`.
+
+### Next
+
+- If the 43 s loop is not the desired edit, change the clip order/loop in
+  `tools/movie/README.md` and rebuild; keep 1290 frames at 30 fps.

@@ -12,7 +12,8 @@ only for hooks and rendering; text/assets are handled here.
 | `external/xfbin_lib/` | Read/write CyberConnect2 XFBIN (`NUCC`) chunks |
 | `external/nut_tools/nut_tools.exe` | NTP3/NUT ↔ DDS (wine) |
 | `external/texconv.exe` | PNG → DXT1/3/5 DDS (wine) |
-| `patch_nested_texture.py` | Safe nested/direct XFBIN texture patcher (NUT header preserved; batch) |
+| `patch_nested_texture.py` | Safe nested/direct XFBIN texture patcher (DXT1/DXT5; NUT header preserved; batch) |
+| `movie/replace_usm.py` | Replace a raw USM movie in a CPK; updates TOC and header totals |
 
 `tools/external/` is not committed (third-party clones/binaries).
 

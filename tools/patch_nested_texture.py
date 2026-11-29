@@ -3,7 +3,8 @@
 
 Key lesson: the game's texture loader expects the ORIGINAL NUT header. Replacing
 the whole NUT (nut_tools DDS->NUT) changes that header and the screen goes black.
-This tool keeps the original NUT header and splices only the DXT5 pixel data.
+This tool keeps the original NUT header and splices only the DXT1/DXT5 pixel
+data.
 
 Supported targets
   * nested CPK entry (magic "CPK "): ITOC parts, CRILAYLA; rebuilds the nested
@@ -119,8 +120,8 @@ def read_dds(path: Path) -> tuple[bytes, int, int, int, bytes]:
     width = int.from_bytes(data[16:20], "little")
     mips = int.from_bytes(data[28:32], "little") or 1
     fourcc = data[84:88]
-    if fourcc != b"DXT5":
-        die(f"{path} is {fourcc!r}, expected DXT5")
+    if fourcc not in (b"DXT1", b"DXT5"):
+        die(f"{path} is {fourcc!r}, expected DXT1 or DXT5")
     return data, width, height, mips, data[128:]
 
 
