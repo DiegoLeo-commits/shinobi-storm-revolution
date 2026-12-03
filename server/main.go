@@ -362,6 +362,16 @@ func (h *hub) setTrack(p *player, msg clientMsg) {
 		for k, v := range msg.Track {
 			track[k] = v
 		}
+		// Periodic local-mix sync must never overwrite a room that is playing a
+		// YouTube track. Explicit local picks arrive without sync=true.
+		if sync, _ := track["sync"].(bool); sync {
+			if currentSource, _ := r.Track["source"].(string); currentSource == "youtube" {
+				r.mu.Unlock()
+				h.mu.RUnlock()
+				return
+			}
+		}
+		delete(track, "sync")
 		track["server_ms"] = time.Now().UnixMilli()
 		r.Track = track
 		r.mu.Unlock()
@@ -452,7 +462,7 @@ func (h *hub) chat(p *player, msg clientMsg) {
 		p.sendError("No estás en una sala")
 		return
 	}
-	h.broadcast(r, map[string]interface{}{"type": "chat", "message": text})
+	h.broadcast(r, map[string]interface{}{"type": "chat", "player_id": p.ID, "message": text})
 }
 
 func (h *hub) disconnect(p *player) {

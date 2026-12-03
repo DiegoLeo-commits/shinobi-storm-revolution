@@ -44,7 +44,7 @@ Mensajes JSON con un campo `type`.
 | `join_room` | `room`, `player`, `character` |
 | `state` | `x`, `y`, `facing`, `anim` |
 | `map` | `map` (slug; solo el host) |
-| `track` | `track` (cualquier miembro) |
+| `track` | `track` (cualquier miembro; local o `source: youtube` + `video_id`) |
 | `chat` | `message` |
 | `leave` | — |
 
@@ -53,7 +53,7 @@ Mensajes JSON con un campo `type`.
 | `welcome` | `player_id` |
 | `room` | Estado completo: `code`, `name`, `host`, `map`, `players[]`, `track` |
 | `state` | `player_id`, `x`, `y`, `facing`, `anim` |
-| `chat` | `message` |
+| `chat` | `player_id`, `message` |
 | `error` | `message` |
 
 Cada `room` incluye a todos los jugadores con su posición y animación. Solo el

@@ -217,6 +217,9 @@ func TestCreateJoinTrackChatLeave(t *testing.T) {
 		if chat["message"] != "hola" {
 			t.Fatalf("%s chat message = %#v", name, chat["message"])
 		}
+		if chat["player_id"] != guest.id {
+			t.Fatalf("%s chat sender = %#v, want %s", name, chat["player_id"], guest.id)
+		}
 	}
 
 	// Leaving removes the player and rebroadcasts the room.
@@ -227,6 +230,59 @@ func TestCreateJoinTrackChatLeave(t *testing.T) {
 	}
 	if remaining["host"] != host.id {
 		t.Fatalf("host after guest leave = %v, want %s", remaining["host"], host.id)
+	}
+}
+
+func TestYoutubeTrackSurvivesPeriodicLocalSync(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{"type": "create_room", "name": "YT", "player": "Diego", "character": "2nrx"})
+	code := roomPayload(t, host.readType("room"))["code"]
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Naruto", "character": "2nrx"})
+	guest.readType("room")
+	host.readType("room")
+
+	guest.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{
+		"source": "youtube", "video_id": "abc123", "title": "Video", "artist": "Canal",
+		"position": 0.0, "state": "playing",
+	}})
+	roomPayload(t, guest.readType("room"))
+	roomPayload(t, host.readType("room"))
+
+	// A periodic local-mix sync from another client must not replace it.
+	host.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{
+		"source": "local", "index": 4, "title": "Local", "sync": true,
+	}})
+	waitFor(t, "sync to reach the hub", func() bool {
+		r := roomForPlayer(t, h, host.id)
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		source, _ := r.Track["source"].(string)
+		return source == "youtube"
+	})
+	time.Sleep(50 * time.Millisecond)
+	r := roomForPlayer(t, h, host.id)
+	r.mu.RLock()
+	if source, _ := r.Track["source"].(string); source != "youtube" {
+		r.mu.RUnlock()
+		t.Fatalf("periodic sync replaced youtube track: %q", source)
+	}
+	if _, leaked := r.Track["sync"]; leaked {
+		r.mu.RUnlock()
+		t.Fatal("sync flag leaked into room snapshot")
+	}
+	r.mu.RUnlock()
+
+	// An explicit local pick still wins.
+	guest.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{
+		"source": "local", "index": 2, "title": "Local pick",
+	}})
+	localRoom := roomPayload(t, host.readType("room"))
+	if track, _ := localRoom["track"].(map[string]interface{}); track["source"] != "local" {
+		t.Fatalf("explicit local track = %#v", track)
 	}
 }
 
