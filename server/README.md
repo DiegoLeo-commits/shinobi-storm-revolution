@@ -1,36 +1,71 @@
-# EGO UNIVERSE room server
+# Servidor de salas EGO Universe
 
-WebSocket room/lobby service for the Godot client. It never proxies audio:
-the server synchronizes room membership and track metadata; each client plays
-its own local/InnerTube-resolved audio.
+Servicio WebSocket en Go para las salas del cliente Godot. Sincroniza
+miembros, estado de los jugadores, pista y chat. No retransmite audio: cada
+cliente reproduce su propia música.
 
-Full local/Render deployment guide: [`docs/online.md`](../docs/online.md).
+## Instalación local
 
-## Local
-
-```bash
+```sh
 cd server
-go test -race ./...
 go build ./...
 PORT=8080 go run .
 ```
 
-Use `ws://127.0.0.1:8080/ws` in the game's **Servidor WebSocket** field and
-`http://127.0.0.1:8080/healthz` for the health check.
+Cliente WebSocket: `ws://127.0.0.1:8080/ws`.
 
-## Render
+Health check: `http://127.0.0.1:8080/healthz`.
 
-The included `render.yaml` deploys a Docker web service from `server/` with
-health check `/healthz`. Render injects `PORT`; the server listens on it.
-Render terminates TLS, so use `wss://<service>.onrender.com/ws` in the game.
-Rooms are kept in memory and reset on every restart, redeploy, crash, or Free
-plan spin-down. For persistent/elastic rooms, move the room state to Redis or
-Postgres as described in `docs/online.md`; never move audio through the server.
+## Tests
 
-## Protocol
+```sh
+cd server
+go test -race ./...
+```
 
-Client messages: `create_room`, `join_room`, `track`, `chat`, `leave`.
-Server messages: `welcome`, `room`, `chat`, `error`.
+## Despliegue
 
-`room` carries the full state: `{code, name, host, players[], track}`. Only the
-host can change `track`; the server broadcasts a new `room` to every member.
+El [`render.yaml`](../render.yaml) de la raíz crea el servicio Docker
+`ego-universe-rooms` desde `server/`, con health check en `/healthz`. Render
+inyecta `PORT` y termina el TLS, así que el cliente usa
+`wss://<servicio>.onrender.com/ws`.
+
+Las salas se guardan en memoria y se reinician en cada arranque, redespliegue,
+caída o suspensión del plan Free. Para persistencia habría que mover el estado
+a Redis o Postgres; el audio nunca pasa por el servidor.
+
+## Protocolo
+
+Mensajes JSON con un campo `type`.
+
+| Cliente | Campos |
+| --- | --- |
+| `create_room` | `name`, `map`, `player`, `character` (opcionales) |
+| `join_room` | `room`, `player`, `character` |
+| `state` | `x`, `y`, `facing`, `anim` |
+| `map` | `map` (slug; solo el host) |
+| `track` | `track` (cualquier miembro) |
+| `chat` | `message` |
+| `leave` | — |
+
+| Servidor | Contenido |
+| --- | --- |
+| `welcome` | `player_id` |
+| `room` | Estado completo: `code`, `name`, `host`, `map`, `players[]`, `track` |
+| `state` | `player_id`, `x`, `y`, `facing`, `anim` |
+| `chat` | `message` |
+| `error` | `message` |
+
+Cada `room` incluye a todos los jugadores con su posición y animación. Solo el
+host puede cambiar `map`; cualquier miembro puede cambiar `track`. El servidor
+sanea los slugs de mapa, añade `server_ms` al track y retransmite la sala
+completa a todos los miembros. El audio nunca pasa por el servidor.
+
+## Límites
+
+- 16 jugadores por sala.
+- Mensajes de hasta 32 KiB.
+- Chat de 500 caracteres; nombres de jugador y personaje de 40; nombre de sala
+  de 60.
+- Coordenadas acotadas a ±100 y estado limitado a una muestra cada 40 ms.
+- Código de sala de 5 caracteres; sin persistencia entre instancias.

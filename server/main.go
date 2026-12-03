@@ -37,7 +37,7 @@ const (
 	stateInterval = 40 * time.Millisecond
 	coordLimit    = 100.0 // meters from the room origin
 	animIdle      = "idle"
-	defaultMap    = "ego_shibuya"
+	defaultMap    = "open_neon_skyline"
 
 	roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	roomCodeLength   = 5
@@ -239,6 +239,8 @@ func (h *hub) handle(p *player, msg clientMsg) bool {
 		h.createRoom(p, msg)
 	case "join_room":
 		h.joinRoom(p, msg)
+	case "map":
+		h.setMap(p, msg)
 	case "track":
 		h.setTrack(p, msg)
 	case "state":
@@ -346,7 +348,39 @@ func (h *hub) joinRoom(p *player, msg clientMsg) {
 	log.Printf("room join %s by %s", code, p.ID)
 }
 
+// setTrack accepts a track choice from any room member. Audio is never
+// uploaded: the server only stores and fans out the metadata so every client
+// can play the same local song.
 func (h *hub) setTrack(p *player, msg clientMsg) {
+	h.mu.RLock()
+	r := h.roomForPlayerLocked(p.ID)
+	if r != nil {
+		r.mu.Lock()
+		// Timestamp the authoritative track state on the server. Clients use
+		// it only for drift diagnostics; playback remains local.
+		track := make(map[string]interface{}, len(msg.Track)+1)
+		for k, v := range msg.Track {
+			track[k] = v
+		}
+		track["server_ms"] = time.Now().UnixMilli()
+		r.Track = track
+		r.mu.Unlock()
+	}
+	h.mu.RUnlock()
+
+	if r == nil {
+		p.sendError("No estás en una sala")
+		return
+	}
+	h.broadcastRoom(r)
+}
+
+// setMap changes the room backdrop. The host owns the stage, so guests get an
+// error and the stored map stays untouched. The slug is sanitized exactly as
+// it is on room creation.
+func (h *hub) setMap(p *player, msg clientMsg) {
+	mapID := sanitizeMapID(msg.Map)
+
 	h.mu.RLock()
 	r := h.roomForPlayerLocked(p.ID)
 	isHost := false
@@ -354,14 +388,7 @@ func (h *hub) setTrack(p *player, msg clientMsg) {
 		r.mu.Lock()
 		isHost = r.Host == p.ID
 		if isHost {
-			// Timestamp the authoritative track state on the server. Clients use
-			// it only for drift diagnostics; playback remains local.
-			track := make(map[string]interface{}, len(msg.Track)+1)
-			for k, v := range msg.Track {
-				track[k] = v
-			}
-			track["server_ms"] = time.Now().UnixMilli()
-			r.Track = track
+			r.Map = mapID
 		}
 		r.mu.Unlock()
 	}
@@ -371,7 +398,7 @@ func (h *hub) setTrack(p *player, msg clientMsg) {
 	case r == nil:
 		p.sendError("No estás en una sala")
 	case !isHost:
-		p.sendError("Solo el host controla la música")
+		p.sendError("Solo el host elige el mapa")
 	default:
 		h.broadcastRoom(r)
 	}
@@ -682,8 +709,8 @@ func limitText(value string, maxRunes int) string {
 }
 
 // sanitizeMapID keeps map ids to the simple slugs the client resolves under
-// assets/maps/ego/. Unknown ids are still allowed so new maps need no server
-// deploy; the client falls back to its default background.
+// assets/maps/open/. Unknown ids are still allowed so new illustrated maps
+// need no server deploy; the client falls back to its default background.
 func sanitizeMapID(value string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(value)) {

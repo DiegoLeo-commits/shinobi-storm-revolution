@@ -153,7 +153,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestCreateJoinTrackChatLeave(t *testing.T) {
-	h, srv := newTestServer(t)
+	_, srv := newTestServer(t)
 
 	host := dial(t, srv)
 	host.send(map[string]interface{}{
@@ -184,28 +184,29 @@ func TestCreateJoinTrackChatLeave(t *testing.T) {
 		t.Fatalf("host sees %d players, want 2", got)
 	}
 
-	// Guests cannot change the track.
-	guest.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{"title": "Intruso"}})
-	errorMsg := guest.readType("error")
-	if message, _ := errorMsg["message"].(string); !strings.Contains(message, "host") {
-		t.Fatalf("unexpected track error: %q", message)
-	}
-	r := roomForPlayer(t, h, host.id)
-	r.mu.RLock()
-	trackBefore := r.Track
-	r.mu.RUnlock()
-	if trackBefore != nil {
-		t.Fatalf("guest changed the track without being host: %#v", trackBefore)
-	}
-
-	// The host can change the track and everyone receives the room update.
-	host.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{"title": "Haruka Kanata"}})
-	hostTrack := roomPayload(t, host.readType("room"))
+	// Any member can change the track; the server broadcasts the new room to
+	// every member so they all play the same local song.
+	guest.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{"title": "Haruka Kanata"}})
 	guestTrack := roomPayload(t, guest.readType("room"))
+	hostTrack := roomPayload(t, host.readType("room"))
 	for name, payload := range map[string]map[string]interface{}{"host": hostTrack, "guest": guestTrack} {
 		track, _ := payload["track"].(map[string]interface{})
 		if track["title"] != "Haruka Kanata" {
-			t.Fatalf("%s track = %#v", name, track)
+			t.Fatalf("%s track after guest change = %#v", name, track)
+		}
+		if _, ok := track["server_ms"]; !ok {
+			t.Fatalf("%s track has no server timestamp: %#v", name, track)
+		}
+	}
+
+	// The host can also change it.
+	host.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{"title": "Silhouette"}})
+	hostTrack = roomPayload(t, host.readType("room"))
+	guestTrack = roomPayload(t, guest.readType("room"))
+	for name, payload := range map[string]map[string]interface{}{"host": hostTrack, "guest": guestTrack} {
+		track, _ := payload["track"].(map[string]interface{})
+		if track["title"] != "Silhouette" {
+			t.Fatalf("%s track after host change = %#v", name, track)
 		}
 	}
 
@@ -229,18 +230,70 @@ func TestCreateJoinTrackChatLeave(t *testing.T) {
 	}
 }
 
+func TestHostChangesMapAndGuestsCannot(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{
+		"type": "create_room", "name": "Mapa", "player": "Diego", "character": "2nrx",
+		"map": "open_cyber_city",
+	})
+	hostRoom := roomPayload(t, host.readType("room"))
+	code, _ := hostRoom["code"].(string)
+	if hostRoom["map"] != "open_cyber_city" {
+		t.Fatalf("created map = %#v, want open_cyber_city", hostRoom["map"])
+	}
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Naruto", "character": "2nrx"})
+	guest.readType("room")
+	host.readType("room")
+
+	// Guests can inspect the map but only the host may change it.
+	guest.send(map[string]interface{}{"type": "map", "map": "open_aurora_city"})
+	errMsg := guest.readType("error")
+	if message, _ := errMsg["message"].(string); !strings.Contains(message, "host") {
+		t.Fatalf("unexpected map error: %q", message)
+	}
+	r := roomForPlayer(t, h, host.id)
+	r.mu.RLock()
+	stored := r.Map
+	r.mu.RUnlock()
+	if stored != "open_cyber_city" {
+		t.Fatalf("guest changed the map: %q", stored)
+	}
+
+	// The host changes it; the sanitized slug reaches every snapshot.
+	host.send(map[string]interface{}{"type": "map", "map": " Open Aurora City!! "})
+	hostMap := roomPayload(t, host.readType("room"))
+	guestMap := roomPayload(t, guest.readType("room"))
+	for name, payload := range map[string]map[string]interface{}{"host": hostMap, "guest": guestMap} {
+		if payload["map"] != "openauroracity" {
+			t.Fatalf("%s map = %#v, want sanitized openauroracity", name, payload["map"])
+		}
+	}
+
+	// A late join receives the current map in its room snapshot.
+	late := dial(t, srv)
+	late.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Sasuke", "character": "2nrx"})
+	lateRoom := roomPayload(t, late.readType("room"))
+	if lateRoom["map"] != "openauroracity" {
+		t.Fatalf("late join map = %#v", lateRoom["map"])
+	}
+}
+
 func TestPlayerStateBroadcastAndSnapshot(t *testing.T) {
 	_, srv := newTestServer(t)
 
 	host := dial(t, srv)
 	host.send(map[string]interface{}{
 		"type": "create_room", "name": "Mapa", "player": "Diego", "character": "2nrx",
-		"map": "ego_kabukicho",
+		"map": "open_cyber_city",
 	})
 	hostRoom := roomPayload(t, host.readType("room"))
 	code := hostRoom["code"]
-	if hostRoom["map"] != "ego_kabukicho" {
-		t.Fatalf("room map = %#v, want ego_kabukicho", hostRoom["map"])
+	if hostRoom["map"] != "open_cyber_city" {
+		t.Fatalf("room map = %#v, want open_cyber_city", hostRoom["map"])
 	}
 
 	guest := dial(t, srv)
@@ -287,7 +340,7 @@ func TestPlayerStateBroadcastAndSnapshot(t *testing.T) {
 }
 
 func TestStateSanitizers(t *testing.T) {
-	if got := sanitizeMapID(" Ego Kabukicho!! "); got != "egokabukicho" {
+	if got := sanitizeMapID(" Open Cyber City!! "); got != "opencybercity" {
 		t.Fatalf("sanitizeMapID = %q", got)
 	}
 	if got := sanitizeMapID(""); got != defaultMap {

@@ -1,80 +1,65 @@
 # Shinobi Storm: Revolution
 
-Fan recompilation-mod project for **Naruto Shippuden: Ultimate Ninja Storm Revolution**
-(Xbox 360), built on [ReXGlue](https://github.com/rexglue/rexglue-sdk) and the
-open-source runtime by [wizydeka-lang](https://github.com/wizydeka-lang/NarutoRevXbox).
+Servidor de salas WebSocket para el cliente del juego. El repositorio también
+contiene el runtime de recompilación y las herramientas del proyecto fan; no
+incluye assets ni código original del juego.
 
-> **Bring your own game.** This repository contains no game assets and no generated
-> recompiled code. You need your own legally obtained copy of the game.
+## Servicio
 
-## Status (2026-11-29)
+`server/` implementa el servicio en Go. Sincroniza salas, jugadores, estado,
+pista y chat; **no retransmite audio**: cada cliente reproduce su propia música.
 
-- `Default.xex` verified: **11,776,000 bytes**, SHA-1
-  `c9c1cf1fc4d7a535542edb1aae19751d4ed7e090`.
-- Runtime: **ReXGlue SDK 0.10.0.2-dev.gc94f5ebd** (exact revision `c94f5ebd`).
-- Native Vulkan renderer: **30 fps sustained** at 720p internal + FSR to 1080p.
-- Shaders: **228/228** with SPIR-V (307-entry local cache).
-- Patches: `vulkan_skip_rendering` + Wayland presenter skip.
-- Playtest: 6 min 17 s, **0 crashes**, clean exit.
-- Gameplay baseline (Xenos emulated): 9.5 fps → native renderer: 30 fps.
-
-## Layout
-
-| Path | Purpose |
+| Endpoint | Uso |
 | --- | --- |
-| `runtime/` | Runtime source, hooks, native Vulkan renderer, manifest |
-| `patches/` | Local ReXGlue SDK patches (skip-rendering, presenter, Android, netplay) |
-| `tools/` | Asset/modding pipelines (CPK, XFBIN, translation) |
-| `docs/` | Roadmap, assets, naming, legal notes |
-| `JOURNAL.md` | Chronological engineering diary — always update it |
-| `config/` | Local machine paths (examples only, never secrets) |
+| `GET /healthz` | Estado en JSON (`ok`, `service`, `rooms`, `players`) |
+| `GET /ws` | Conexión WebSocket |
 
-## Quick start
+En producción: `wss://ego-universe-rooms.onrender.com/ws`.
 
-1. Build and install ReXGlue SDK at `c94f5ebd` and apply `patches/` (see
-   `patches/README.md`).
-2. Put your extracted game next to the runtime as `runtime/assets` (`Default.xex`
-   plus `data/`).
-3. Configure and build:
+## Mantener vivo el servidor
 
-   ```sh
-   cd runtime
-   cmake --preset linux-amd64-release -DCMAKE_CXX_COMPILER=clang++
-   /path/to/rexglue-sdk/out/install/linux-amd64/bin/rexglue codegen \
-     naruto_revolution_manifest.toml
-   cmake --build --preset linux-amd64-release
-   ```
+El plan Free de Render suspende el servicio tras un periodo de inactividad. El
+workflow `.github/workflows/keepalive.yml` ejecuta cada 10 minutos una petición
+`GET` a `/healthz`:
 
-4. Run the native renderer:
+```sh
+curl --fail --silent --show-error --max-time 25 \
+  "https://ego-universe-rooms.onrender.com/healthz"
+```
 
-   ```sh
-   REVOLUTION_NATIVE_VIEW=1 REVOLUTION_NATIVE_VIEW_ONLY=1 \
-   REVOLUTION_NATIVE_VIEW_SCALE=1 REVOLUTION_NATIVE_VIEW_FULLSCREEN=1 \
-   REVOLUTION_NATIVE_VIEW_SHARPNESS=0.5 REVOLUTION_OUT_DIR="$PWD/out" \
-   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json \
-   SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=pipewire \
-   ./out/build/linux-amd64-release/naruto_revolution \
-     --game_data_root=assets --gpu_plugin=xenos --vulkan_device=0 \
-     --async_shader_compilation=true --vulkan_skip_rendering=true
-   ```
+También puede lanzarse a mano desde la pestaña Actions (`workflow_dispatch`).
+No requiere secretos: solo comprueba que el servicio responde.
 
-## Working name
+## Despliegue en Render
 
-**Shinobi Storm: Revolution** — public/working name that avoids using the trademark
-in the repository name. The game itself is still Naruto Shippuden: Ultimate Ninja
-Storm Revolution; see `docs/NAMING.md`.
+`render.yaml` define el servicio web `ego-universe-rooms`:
 
-## Credits
+- runtime Docker con contexto `server/`;
+- plan `free`;
+- health check en `/healthz`;
+- `PORT` la inyecta Render en tiempo de ejecución (el servidor usa `8080` si no
+  está definida).
 
-- [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) — static recompilation runtime.
-- [wizydeka-lang/NarutoRevXbox](https://github.com/wizydeka-lang/NarutoRevXbox) — the
-  original Revolution runtime and native renderer this work is based on.
-- [wizydeka-lang/naruto-storm3-recomp](https://github.com/wizydeka-lang/naruto-storm3-recomp)
-  — SDK patches (skip-rendering, Android, netplay) and reference renderer.
-- XenonRecomp, XenosRecomp, Xenia, SDL3 and the other projects credited upstream.
+Render termina el TLS; el cliente debe usar `wss://`. Pasos: conectar el
+repositorio, crear el Blueprint desde `render.yaml` y desplegar. No hay secretos
+ni servicios adicionales.
 
-## Legal
+## Límites
 
-This is a non-profit fan project with no affiliation to Bandai Namco, CyberConnect2,
-VIZ Media, Masashi Kishimoto or Microsoft. Do not commit or distribute game assets,
-generated recompiled code, or derived translations. See `docs/LEGAL.md`.
+- Salas y jugadores viven en memoria: se pierden al reiniciar, redesplegar,
+  fallar o suspenderse el servicio.
+- Máximo 16 jugadores por sala.
+- Mensajes WebSocket de hasta 32 KiB; chat de 500 caracteres, nombres de 40 y
+  nombres de sala de 60.
+- Código de sala de 5 caracteres.
+- Sin persistencia ni estado compartido entre instancias.
+
+Para salas persistentes habría que mover el estado a Redis o Postgres; el audio
+nunca pasa por el servidor.
+
+## Documentación
+
+- [`server/README.md`](server/README.md): instalación local, tests, protocolo y
+  límites.
+- [`render.yaml`](render.yaml): configuración de Render.
+- [`docs/LEGAL.md`](docs/LEGAL.md): aviso legal.

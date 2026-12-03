@@ -1,4 +1,4 @@
-name: EGO Universe keepalive
+name: Mantenimiento de EGO Universe
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -7,6 +7,6 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Render health endpoint
+      - name: Consultar el endpoint de salud de Render
         run: |
           curl --fail --silent --show-error --max-time 25 "https://ego-universe-rooms.onrender.com/healthz"

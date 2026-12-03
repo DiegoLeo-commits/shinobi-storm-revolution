@@ -49,3 +49,6 @@ work/
 *.zip
 *.orig
 *.bak
+
+# Binario de build del servidor (se compila con `go build`)
+/server/server
