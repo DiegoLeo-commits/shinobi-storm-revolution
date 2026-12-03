@@ -8,10 +8,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Render health endpoint
-        env:
-          RENDER_URL: ${{ vars.RENDER_URL }}
         run: |
-          if [ -z "$RENDER_URL" ]; then
-            echo "RENDER_URL secret is not configured"; exit 1
-          fi
-          curl --fail --silent --show-error --max-time 25 "$RENDER_URL/healthz"
+          curl --fail --silent --show-error --max-time 25 "https://ego-universe-rooms.onrender.com/healthz"
