@@ -1,0 +1,322 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type testClient struct {
+	t    *testing.T
+	conn *websocket.Conn
+	id   string
+}
+
+func newTestServer(t *testing.T) (*hub, *httptest.Server) {
+	t.Helper()
+	h := newHub()
+	srv := httptest.NewServer(h.routes())
+	t.Cleanup(func() {
+		h.closeAll()
+		srv.Close()
+	})
+	return h, srv
+}
+
+func dial(t *testing.T, srv *httptest.Server) *testClient {
+	t.Helper()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	conn, resp, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatalf("dial %s: %v", url, err)
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	c := &testClient{t: t, conn: conn}
+	welcome := c.readType("welcome")
+	c.id, _ = welcome["player_id"].(string)
+	if c.id == "" {
+		t.Fatal("welcome did not include player_id")
+	}
+	return c
+}
+
+func (c *testClient) send(value map[string]interface{}) {
+	c.t.Helper()
+	payload, err := json.Marshal(value)
+	if err != nil {
+		c.t.Fatalf("marshal: %v", err)
+	}
+	c.sendRaw(string(payload))
+}
+
+func (c *testClient) sendRaw(payload string) {
+	c.t.Helper()
+	if err := c.conn.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+		c.t.Fatalf("write: %v", err)
+	}
+}
+
+func (c *testClient) readType(want string) map[string]interface{} {
+	c.t.Helper()
+	_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		_, raw, err := c.conn.ReadMessage()
+		if err != nil {
+			c.t.Fatalf("waiting for %q (player %s): %v", want, c.id, err)
+		}
+		var msg map[string]interface{}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			c.t.Fatalf("server sent invalid JSON %q: %v", raw, err)
+		}
+		if msg["type"] == want {
+			return msg
+		}
+	}
+}
+
+func roomPayload(t *testing.T, msg map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	room, ok := msg["room"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("message has no room object: %#v", msg)
+	}
+	return room
+}
+
+func playersOf(t *testing.T, room map[string]interface{}) []interface{} {
+	t.Helper()
+	players, ok := room["players"].([]interface{})
+	if !ok {
+		t.Fatalf("room has no players array: %#v", room)
+	}
+	return players
+}
+
+func roomForPlayer(t *testing.T, h *hub, id string) *room {
+	t.Helper()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	r := h.roomForPlayerLocked(id)
+	if r == nil {
+		t.Fatalf("player %s is not in a room", id)
+	}
+	return r
+}
+
+func hubCounts(h *hub) (rooms, players int) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.rooms), len(h.players)
+}
+
+func waitFor(t *testing.T, label string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", label)
+}
+
+func TestHealthz(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	resp, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("health status = %d, want 200", resp.StatusCode)
+	}
+
+	var body map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode health body: %v", err)
+	}
+	if body["ok"] != true || body["service"] != "ego-universe-rooms" {
+		t.Fatalf("unexpected health body: %#v", body)
+	}
+}
+
+func TestCreateJoinTrackChatLeave(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{
+		"type": "create_room", "name": "Equipo 7", "player": "Diego", "character": "2nrx",
+	})
+	hostRoom := roomPayload(t, host.readType("room"))
+	code, _ := hostRoom["code"].(string)
+	if len(code) != roomCodeLength {
+		t.Fatalf("room code = %q, want %d characters", code, roomCodeLength)
+	}
+	if hostRoom["host"] != host.id {
+		t.Fatalf("host = %v, want %s", hostRoom["host"], host.id)
+	}
+	if got := len(playersOf(t, hostRoom)); got != 1 {
+		t.Fatalf("players after create = %d, want 1", got)
+	}
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{
+		"type": "join_room", "room": strings.ToLower(code), "player": "Naruto", "character": "2nrx",
+	})
+	guestRoom := roomPayload(t, guest.readType("room"))
+	hostRoom = roomPayload(t, host.readType("room"))
+	if got := len(playersOf(t, guestRoom)); got != 2 {
+		t.Fatalf("guest sees %d players, want 2", got)
+	}
+	if got := len(playersOf(t, hostRoom)); got != 2 {
+		t.Fatalf("host sees %d players, want 2", got)
+	}
+
+	// Guests cannot change the track.
+	guest.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{"title": "Intruso"}})
+	errorMsg := guest.readType("error")
+	if message, _ := errorMsg["message"].(string); !strings.Contains(message, "host") {
+		t.Fatalf("unexpected track error: %q", message)
+	}
+	r := roomForPlayer(t, h, host.id)
+	r.mu.RLock()
+	trackBefore := r.Track
+	r.mu.RUnlock()
+	if trackBefore != nil {
+		t.Fatalf("guest changed the track without being host: %#v", trackBefore)
+	}
+
+	// The host can change the track and everyone receives the room update.
+	host.send(map[string]interface{}{"type": "track", "track": map[string]interface{}{"title": "Haruka Kanata"}})
+	hostTrack := roomPayload(t, host.readType("room"))
+	guestTrack := roomPayload(t, guest.readType("room"))
+	for name, payload := range map[string]map[string]interface{}{"host": hostTrack, "guest": guestTrack} {
+		track, _ := payload["track"].(map[string]interface{})
+		if track["title"] != "Haruka Kanata" {
+			t.Fatalf("%s track = %#v", name, track)
+		}
+	}
+
+	// Chat goes to every member.
+	guest.send(map[string]interface{}{"type": "chat", "message": "  hola  "})
+	for name, client := range map[string]*testClient{"host": host, "guest": guest} {
+		chat := client.readType("chat")
+		if chat["message"] != "hola" {
+			t.Fatalf("%s chat message = %#v", name, chat["message"])
+		}
+	}
+
+	// Leaving removes the player and rebroadcasts the room.
+	guest.send(map[string]interface{}{"type": "leave"})
+	remaining := roomPayload(t, host.readType("room"))
+	if got := len(playersOf(t, remaining)); got != 1 {
+		t.Fatalf("players after leave = %d, want 1", got)
+	}
+	if remaining["host"] != host.id {
+		t.Fatalf("host after guest leave = %v, want %s", remaining["host"], host.id)
+	}
+}
+
+func TestMalformedMessagesDoNotBreakConnection(t *testing.T) {
+	_, srv := newTestServer(t)
+	c := dial(t, srv)
+
+	c.sendRaw("{not json")
+	if msg := c.readType("error"); msg["message"] != "Mensaje inválido" {
+		t.Fatalf("invalid JSON error = %#v", msg["message"])
+	}
+
+	c.send(map[string]interface{}{"type": "wat"})
+	if msg := c.readType("error"); msg["message"] != "Tipo de mensaje desconocido" {
+		t.Fatalf("unknown type error = %#v", msg["message"])
+	}
+
+	c.send(map[string]interface{}{"type": "chat", "message": "hola"})
+	if msg := c.readType("error"); msg["message"] != "No estás en una sala" {
+		t.Fatalf("chat outside room error = %#v", msg["message"])
+	}
+
+	c.send(map[string]interface{}{"type": "create_room", "name": "Sala", "player": "Diego", "character": "2nrx"})
+	if room := roomPayload(t, c.readType("room")); room["name"] != "Sala" {
+		t.Fatalf("room after malformed messages = %#v", room)
+	}
+}
+
+func TestHostLeavesAndGuestBecomesHost(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{"type": "create_room", "name": "Sala", "player": "Diego", "character": "2nrx"})
+	code := roomPayload(t, host.readType("room"))["code"]
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Naruto", "character": "2nrx"})
+	guest.readType("room")
+	host.readType("room")
+
+	host.send(map[string]interface{}{"type": "leave"})
+	updated := roomPayload(t, guest.readType("room"))
+	if updated["host"] != guest.id {
+		t.Fatalf("host after migration = %v, want %s", updated["host"], guest.id)
+	}
+	if got := len(playersOf(t, updated)); got != 1 {
+		t.Fatalf("players after host leave = %d, want 1", got)
+	}
+}
+
+func TestCreatingAnotherRoomMovesThePlayer(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{"type": "create_room", "name": "Sala A", "player": "Diego", "character": "2nrx"})
+	first := roomPayload(t, host.readType("room"))
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{"type": "join_room", "room": first["code"], "player": "Naruto", "character": "2nrx"})
+	guest.readType("room")
+	host.readType("room")
+
+	host.send(map[string]interface{}{"type": "create_room", "name": "Sala B", "player": "Diego", "character": "2nrx"})
+	second := roomPayload(t, host.readType("room"))
+	if second["name"] != "Sala B" || second["code"] == first["code"] {
+		t.Fatalf("new room = %#v", second)
+	}
+
+	// The old room keeps the guest and migrates host ownership to them.
+	old := roomPayload(t, guest.readType("room"))
+	if old["code"] != first["code"] {
+		t.Fatalf("guest room = %#v, want code %v", old, first["code"])
+	}
+	if old["host"] != guest.id {
+		t.Fatalf("old room host = %v, want %s", old["host"], guest.id)
+	}
+
+	if rooms, players := hubCounts(h); rooms != 2 || players != 2 {
+		t.Fatalf("hub has %d rooms / %d players, want 2 / 2", rooms, players)
+	}
+}
+
+func TestAbruptDisconnectRemovesLastPlayerAndRoom(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	c := dial(t, srv)
+	c.send(map[string]interface{}{"type": "create_room", "name": "Sala", "player": "Diego", "character": "2nrx"})
+	c.readType("room")
+
+	_ = c.conn.Close()
+	waitFor(t, "room and player cleanup", func() bool {
+		rooms, players := hubCounts(h)
+		return rooms == 0 && players == 0
+	})
+}

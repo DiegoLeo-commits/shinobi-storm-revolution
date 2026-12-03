@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ego-universe-rooms
+    runtime: docker
+    # Paths are relative to the repository root.
+    dockerContext: ./server
+    dockerfilePath: ./server/Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    # Render injects PORT at runtime; the server reads it and falls back to
+    # 8080 for local runs. Do not hardcode PORT here.
