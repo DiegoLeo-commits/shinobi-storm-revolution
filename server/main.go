@@ -37,7 +37,8 @@ const (
 	stateInterval = 40 * time.Millisecond
 	coordLimit    = 100.0 // meters from the room origin
 	animIdle      = "idle"
-	defaultMap    = "open_neon_skyline"
+	defaultMap    = "hd2d_forest"
+	defaultCamera = "2.5d"
 
 	roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	roomCodeLength   = 5
@@ -46,18 +47,19 @@ const (
 )
 
 type clientMsg struct {
-	Type      string                 `json:"type"`
-	Room      string                 `json:"room,omitempty"`
-	Name      string                 `json:"name,omitempty"`
-	Player    string                 `json:"player,omitempty"`
-	Character string                 `json:"character,omitempty"`
-	Message   string                 `json:"message,omitempty"`
-	Track     map[string]interface{} `json:"track,omitempty"`
-	Map       string                 `json:"map,omitempty"`
-	X         float64                `json:"x,omitempty"`
-	Y         float64                `json:"y,omitempty"`
-	Facing    float64                `json:"facing,omitempty"`
-	Anim      string                 `json:"anim,omitempty"`
+	Type       string                 `json:"type"`
+	Room       string                 `json:"room,omitempty"`
+	Name       string                 `json:"name,omitempty"`
+	Player     string                 `json:"player,omitempty"`
+	Character  string                 `json:"character,omitempty"`
+	Message    string                 `json:"message,omitempty"`
+	Track      map[string]interface{} `json:"track,omitempty"`
+	Map        string                 `json:"map,omitempty"`
+	CameraMode string                 `json:"camera_mode,omitempty"`
+	X          float64                `json:"x,omitempty"`
+	Y          float64                `json:"y,omitempty"`
+	Facing     float64                `json:"facing,omitempty"`
+	Anim       string                 `json:"anim,omitempty"`
 }
 
 // player is one live WebSocket connection. Only the writeLoop goroutine writes
@@ -89,14 +91,15 @@ type playerState struct {
 }
 
 type room struct {
-	Code    string
-	Name    string
-	Host    string
-	Map     string
-	Players map[string]*member
-	States  map[string]playerState
-	Track   map[string]interface{}
-	mu      sync.RWMutex
+	Code       string
+	Name       string
+	Host       string
+	Map        string
+	CameraMode string
+	Players    map[string]*member
+	States     map[string]playerState
+	Track      map[string]interface{}
+	mu         sync.RWMutex
 }
 
 type hub struct {
@@ -241,6 +244,8 @@ func (h *hub) handle(p *player, msg clientMsg) bool {
 		h.joinRoom(p, msg)
 	case "map":
 		h.setMap(p, msg)
+	case "camera_mode":
+		h.setCameraMode(p, msg)
 	case "track":
 		h.setTrack(p, msg)
 	case "state":
@@ -268,12 +273,13 @@ func (h *hub) createRoom(p *player, msg clientMsg) {
 	old := h.detachLocked(p.ID)
 	code := h.newCodeLocked()
 	r := &room{
-		Code:    code,
-		Name:    name,
-		Host:    p.ID,
-		Map:     sanitizeMapID(msg.Map),
-		Players: map[string]*member{p.ID: profile},
-		States:  map[string]playerState{p.ID: {Anim: animIdle}},
+		Code:       code,
+		Name:       name,
+		Host:       p.ID,
+		Map:        sanitizeMapID(msg.Map),
+		CameraMode: sanitizeCameraMode(msg.CameraMode),
+		Players:    map[string]*member{p.ID: profile},
+		States:     map[string]playerState{p.ID: {Anim: animIdle}},
 	}
 	h.rooms[code] = r
 	h.mu.Unlock()
@@ -409,6 +415,34 @@ func (h *hub) setMap(p *player, msg clientMsg) {
 		p.sendError("No estás en una sala")
 	case !isHost:
 		p.sendError("Solo el host elige el mapa")
+	default:
+		h.broadcastRoom(r)
+	}
+}
+
+// setCameraMode changes the room camera preset. The host owns the room view;
+// guests receive the new room snapshot. Mode ids are a small fixed set.
+func (h *hub) setCameraMode(p *player, msg clientMsg) {
+	mode := sanitizeCameraMode(msg.CameraMode)
+
+	h.mu.RLock()
+	r := h.roomForPlayerLocked(p.ID)
+	isHost := false
+	if r != nil {
+		r.mu.Lock()
+		isHost = r.Host == p.ID
+		if isHost {
+			r.CameraMode = mode
+		}
+		r.mu.Unlock()
+	}
+	h.mu.RUnlock()
+
+	switch {
+	case r == nil:
+		p.sendError("No estás en una sala")
+	case !isHost:
+		p.sendError("Solo el host elige la cámara")
 	default:
 		h.broadcastRoom(r)
 	}
@@ -583,12 +617,13 @@ func (h *hub) broadcastRoom(r *room) {
 		return players[i]["id"].(string) < players[j]["id"].(string)
 	})
 	roomPayload := map[string]interface{}{
-		"code":    r.Code,
-		"name":    r.Name,
-		"host":    r.Host,
-		"map":     r.Map,
-		"players": players,
-		"track":   r.Track,
+		"code":        r.Code,
+		"name":        r.Name,
+		"host":        r.Host,
+		"map":         r.Map,
+		"camera_mode": r.CameraMode,
+		"players":     players,
+		"track":       r.Track,
 	}
 	r.mu.RUnlock()
 
@@ -716,6 +751,16 @@ func limitText(value string, maxRunes int) string {
 		runes = runes[:maxRunes]
 	}
 	return string(runes)
+}
+
+// sanitizeCameraMode accepts only the three room camera presets.
+func sanitizeCameraMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "aerial", "2d", "2.5d":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return defaultCamera
+	}
 }
 
 // sanitizeMapID keeps map ids to the simple slugs the client resolves under

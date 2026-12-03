@@ -338,6 +338,55 @@ func TestHostChangesMapAndGuestsCannot(t *testing.T) {
 	}
 }
 
+func TestHostChoosesCameraModeAndGuestsCannot(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{
+		"type": "create_room", "name": "Cámara", "player": "Diego", "character": "2nrx",
+		"map": "open_neon_skyline", "camera_mode": "2d",
+	})
+	hostRoom := roomPayload(t, host.readType("room"))
+	code, _ := hostRoom["code"].(string)
+	if hostRoom["camera_mode"] != "2d" {
+		t.Fatalf("created camera = %#v, want 2d", hostRoom["camera_mode"])
+	}
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Naruto", "character": "2nrx"})
+	guest.readType("room")
+	host.readType("room")
+
+	guest.send(map[string]interface{}{"type": "camera_mode", "camera_mode": "aerial"})
+	errMsg := guest.readType("error")
+	if message, _ := errMsg["message"].(string); !strings.Contains(message, "host") {
+		t.Fatalf("unexpected camera error: %q", message)
+	}
+	r := roomForPlayer(t, h, host.id)
+	r.mu.RLock()
+	stored := r.CameraMode
+	r.mu.RUnlock()
+	if stored != "2d" {
+		t.Fatalf("guest changed camera: %q", stored)
+	}
+
+	host.send(map[string]interface{}{"type": "camera_mode", "camera_mode": " AERIAL "})
+	hostCam := roomPayload(t, host.readType("room"))
+	guestCam := roomPayload(t, guest.readType("room"))
+	for name, payload := range map[string]map[string]interface{}{"host": hostCam, "guest": guestCam} {
+		if payload["camera_mode"] != "aerial" {
+			t.Fatalf("%s camera = %#v, want aerial", name, payload["camera_mode"])
+		}
+	}
+
+	late := dial(t, srv)
+	late.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Sasuke", "character": "2nrx"})
+	lateRoom := roomPayload(t, late.readType("room"))
+	if lateRoom["camera_mode"] != "aerial" {
+		t.Fatalf("late join camera = %#v", lateRoom["camera_mode"])
+	}
+}
+
 func TestPlayerStateBroadcastAndSnapshot(t *testing.T) {
 	_, srv := newTestServer(t)
 
@@ -401,6 +450,12 @@ func TestStateSanitizers(t *testing.T) {
 	}
 	if got := sanitizeMapID(""); got != defaultMap {
 		t.Fatalf("empty map = %q, want %q", got, defaultMap)
+	}
+	if got := sanitizeCameraMode(" AERIAL "); got != "aerial" {
+		t.Fatalf("sanitizeCameraMode = %q", got)
+	}
+	if got := sanitizeCameraMode("orbit"); got != defaultCamera {
+		t.Fatalf("invalid camera = %q, want %q", got, defaultCamera)
 	}
 	if got := normalizeAnim(" RUN "); got != "run" {
 		t.Fatalf("normalizeAnim RUN = %q", got)

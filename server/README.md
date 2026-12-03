@@ -44,6 +44,7 @@ Mensajes JSON con un campo `type`.
 | `join_room` | `room`, `player`, `character` |
 | `state` | `x`, `y`, `facing`, `anim` |
 | `map` | `map` (slug; solo el host) |
+| `camera_mode` | `camera_mode` (`aerial`, `2d`, `2.5d`; solo el host) |
 | `track` | `track` (cualquier miembro; local o `source: youtube` + `video_id`) |
 | `chat` | `message` |
 | `leave` | — |
@@ -51,13 +52,13 @@ Mensajes JSON con un campo `type`.
 | Servidor | Contenido |
 | --- | --- |
 | `welcome` | `player_id` |
-| `room` | Estado completo: `code`, `name`, `host`, `map`, `players[]`, `track` |
+| `room` | Estado completo: `code`, `name`, `host`, `map`, `camera_mode`, `players[]`, `track` |
 | `state` | `player_id`, `x`, `y`, `facing`, `anim` |
 | `chat` | `player_id`, `message` |
 | `error` | `message` |
 
 Cada `room` incluye a todos los jugadores con su posición y animación. Solo el
-host puede cambiar `map`; cualquier miembro puede cambiar `track`. El servidor
+host puede cambiar `map` y `camera_mode`; cualquier miembro puede cambiar `track`. El servidor
 sanea los slugs de mapa, añade `server_ms` al track y retransmite la sala
 completa a todos los miembros. El audio nunca pasa por el servidor.
 
