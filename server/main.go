@@ -354,7 +354,14 @@ func (h *hub) setTrack(p *player, msg clientMsg) {
 		r.mu.Lock()
 		isHost = r.Host == p.ID
 		if isHost {
-			r.Track = msg.Track
+			// Timestamp the authoritative track state on the server. Clients use
+			// it only for drift diagnostics; playback remains local.
+			track := make(map[string]interface{}, len(msg.Track)+1)
+			for k, v := range msg.Track {
+				track[k] = v
+			}
+			track["server_ms"] = time.Now().UnixMilli()
+			r.Track = track
 		}
 		r.mu.Unlock()
 	}
