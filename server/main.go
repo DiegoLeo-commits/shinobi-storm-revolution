@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,6 +29,15 @@ const (
 	maxPlayerNameRunes = 40
 	maxRoomNameRunes   = 60
 	maxRoomPlayers     = 16
+	maxMapNameRunes    = 40
+	maxAnimRunes       = 24
+
+	// Player state is best-effort: clients send it every frame, the server
+	// keeps only one sample per stateInterval to cap fan-out traffic.
+	stateInterval = 40 * time.Millisecond
+	coordLimit    = 100.0 // meters from the room origin
+	animIdle      = "idle"
+	defaultMap    = "ego_shibuya"
 
 	roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	roomCodeLength   = 5
@@ -43,6 +53,11 @@ type clientMsg struct {
 	Character string                 `json:"character,omitempty"`
 	Message   string                 `json:"message,omitempty"`
 	Track     map[string]interface{} `json:"track,omitempty"`
+	Map       string                 `json:"map,omitempty"`
+	X         float64                `json:"x,omitempty"`
+	Y         float64                `json:"y,omitempty"`
+	Facing    float64                `json:"facing,omitempty"`
+	Anim      string                 `json:"anim,omitempty"`
 }
 
 // player is one live WebSocket connection. Only the writeLoop goroutine writes
@@ -53,6 +68,7 @@ type player struct {
 	send      chan []byte
 	done      chan struct{}
 	closeOnce sync.Once
+	lastState time.Time // only touched by the connection's read loop
 }
 
 // member is the immutable room-facing profile for a player. Keeping it out of
@@ -63,11 +79,22 @@ type member struct {
 	Character string
 }
 
+// playerState is one quantized sample of a player's presence in the room map.
+// Guarded by room.mu.
+type playerState struct {
+	X      float64
+	Y      float64
+	Facing float64
+	Anim   string
+}
+
 type room struct {
 	Code    string
 	Name    string
 	Host    string
+	Map     string
 	Players map[string]*member
+	States  map[string]playerState
 	Track   map[string]interface{}
 	mu      sync.RWMutex
 }
@@ -214,6 +241,8 @@ func (h *hub) handle(p *player, msg clientMsg) bool {
 		h.joinRoom(p, msg)
 	case "track":
 		h.setTrack(p, msg)
+	case "state":
+		h.setState(p, msg)
 	case "chat":
 		h.chat(p, msg)
 	case "leave":
@@ -240,7 +269,9 @@ func (h *hub) createRoom(p *player, msg clientMsg) {
 		Code:    code,
 		Name:    name,
 		Host:    p.ID,
+		Map:     sanitizeMapID(msg.Map),
 		Players: map[string]*member{p.ID: profile},
+		States:  map[string]playerState{p.ID: {Anim: animIdle}},
 	}
 	h.rooms[code] = r
 	h.mu.Unlock()
@@ -276,6 +307,9 @@ func (h *hub) joinRoom(p *player, msg clientMsg) {
 	if alreadyMember {
 		r.mu.Lock()
 		r.Players[p.ID] = profile
+		if _, ok := r.States[p.ID]; !ok {
+			r.States[p.ID] = playerState{Anim: animIdle}
+		}
 		r.mu.Unlock()
 		h.mu.Unlock()
 		h.broadcastRoom(r)
@@ -293,6 +327,12 @@ func (h *hub) joinRoom(p *player, msg clientMsg) {
 	old := h.detachLocked(p.ID)
 	r.mu.Lock()
 	r.Players[p.ID] = profile
+	if r.States == nil {
+		r.States = map[string]playerState{}
+	}
+	if _, ok := r.States[p.ID]; !ok {
+		r.States[p.ID] = playerState{Anim: animIdle}
+	}
 	if r.Host == "" {
 		r.Host = p.ID
 	}
@@ -330,6 +370,41 @@ func (h *hub) setTrack(p *player, msg clientMsg) {
 	}
 }
 
+// setState stores and rebroadcasts a throttled, quantized movement sample.
+// Clients send this every frame; dropping excess samples keeps the fan-out
+// bounded without losing the newest pose for long.
+func (h *hub) setState(p *player, msg clientMsg) {
+	now := time.Now()
+	if !p.lastState.IsZero() && now.Sub(p.lastState) < stateInterval {
+		return
+	}
+
+	x, y, facing := quantizeState(msg.X, msg.Y, msg.Facing)
+	anim := normalizeAnim(msg.Anim)
+
+	h.mu.RLock()
+	r := h.roomForPlayerLocked(p.ID)
+	if r == nil {
+		h.mu.RUnlock()
+		p.sendError("No estás en una sala")
+		return
+	}
+	r.mu.Lock()
+	r.States[p.ID] = playerState{X: x, Y: y, Facing: facing, Anim: anim}
+	r.mu.Unlock()
+	h.mu.RUnlock()
+
+	p.lastState = now
+	h.broadcast(r, map[string]interface{}{
+		"type":      "state",
+		"player_id": p.ID,
+		"x":         x,
+		"y":         y,
+		"facing":    facing,
+		"anim":      anim,
+	})
+}
+
 func (h *hub) chat(p *player, msg clientMsg) {
 	text := limitText(msg.Message, maxChatRunes)
 	if text == "" {
@@ -364,6 +439,7 @@ func (h *hub) disconnect(p *player) {
 			continue
 		}
 		delete(r.Players, p.ID)
+		delete(r.States, p.ID)
 		if len(r.Players) == 0 {
 			delete(h.rooms, code)
 		} else {
@@ -411,6 +487,7 @@ func (h *hub) detachLocked(id string) *room {
 			continue
 		}
 		delete(r.Players, id)
+		delete(r.States, id)
 		if len(r.Players) == 0 {
 			delete(h.rooms, code)
 			r.mu.Unlock()
@@ -442,19 +519,30 @@ func (h *hub) roomForPlayerLocked(id string) *room {
 
 func (h *hub) broadcastRoom(r *room) {
 	r.mu.RLock()
-	players := make([]map[string]string, 0, len(r.Players))
+	players := make([]map[string]interface{}, 0, len(r.Players))
 	for _, m := range r.Players {
-		players = append(players, map[string]string{
+		state := r.States[m.ID]
+		if state.Anim == "" {
+			state.Anim = animIdle
+		}
+		players = append(players, map[string]interface{}{
 			"id":        m.ID,
 			"name":      m.Name,
 			"character": m.Character,
+			"x":         state.X,
+			"y":         state.Y,
+			"facing":    state.Facing,
+			"anim":      state.Anim,
 		})
 	}
-	sort.Slice(players, func(i, j int) bool { return players[i]["id"] < players[j]["id"] })
+	sort.Slice(players, func(i, j int) bool {
+		return players[i]["id"].(string) < players[j]["id"].(string)
+	})
 	roomPayload := map[string]interface{}{
 		"code":    r.Code,
 		"name":    r.Name,
 		"host":    r.Host,
+		"map":     r.Map,
 		"players": players,
 		"track":   r.Track,
 	}
@@ -584,6 +672,75 @@ func limitText(value string, maxRunes int) string {
 		runes = runes[:maxRunes]
 	}
 	return string(runes)
+}
+
+// sanitizeMapID keeps map ids to the simple slugs the client resolves under
+// assets/maps/ego/. Unknown ids are still allowed so new maps need no server
+// deploy; the client falls back to its default background.
+func sanitizeMapID(value string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(value)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	id := limitText(b.String(), maxMapNameRunes)
+	if id == "" {
+		return defaultMap
+	}
+	return id
+}
+
+// normalizeAnim accepts the fixed locomotion states plus an "emote:<name>"
+// suffix. Anything else becomes idle so remote clients never receive arbitrary text.
+func normalizeAnim(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "idle", "walk", "run":
+		return value
+	}
+	if strings.HasPrefix(value, "emote:") {
+		var b strings.Builder
+		for _, r := range value[len("emote:"):] {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+				b.WriteRune(r)
+			}
+		}
+		name := limitText(b.String(), maxAnimRunes)
+		if name != "" {
+			return "emote:" + name
+		}
+	}
+	return animIdle
+}
+
+func quantizeState(x, y, facing float64) (float64, float64, float64) {
+	return quantizeCoord(x), quantizeCoord(y), quantizeFacing(facing)
+}
+
+func quantizeCoord(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
+	if value > coordLimit {
+		value = coordLimit
+	} else if value < -coordLimit {
+		value = -coordLimit
+	}
+	return math.Round(value*100) / 100
+}
+
+func quantizeFacing(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
+	value = math.Mod(value, 2*math.Pi)
+	if value > math.Pi {
+		value -= 2 * math.Pi
+	} else if value < -math.Pi {
+		value += 2 * math.Pi
+	}
+	return math.Round(value*1000) / 1000
 }
 
 func randomString(length int, alphabet string) string {

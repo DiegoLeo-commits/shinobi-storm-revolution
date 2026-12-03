@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -225,6 +226,110 @@ func TestCreateJoinTrackChatLeave(t *testing.T) {
 	}
 	if remaining["host"] != host.id {
 		t.Fatalf("host after guest leave = %v, want %s", remaining["host"], host.id)
+	}
+}
+
+func TestPlayerStateBroadcastAndSnapshot(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	host := dial(t, srv)
+	host.send(map[string]interface{}{
+		"type": "create_room", "name": "Mapa", "player": "Diego", "character": "2nrx",
+		"map": "ego_kabukicho",
+	})
+	hostRoom := roomPayload(t, host.readType("room"))
+	code := hostRoom["code"]
+	if hostRoom["map"] != "ego_kabukicho" {
+		t.Fatalf("room map = %#v, want ego_kabukicho", hostRoom["map"])
+	}
+
+	guest := dial(t, srv)
+	guest.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Naruto", "character": "2nrx"})
+	guest.readType("room")
+	host.readType("room")
+
+	host.send(map[string]interface{}{"type": "state", "x": 1.234, "y": -2.345, "facing": 0.5, "anim": "walk"})
+	state := guest.readType("state")
+	if state["player_id"] != host.id {
+		t.Fatalf("state player = %#v, want %s", state["player_id"], host.id)
+	}
+	if state["x"] != 1.23 || state["y"] != -2.35 || state["facing"] != 0.5 || state["anim"] != "walk" {
+		t.Fatalf("quantized state = %#v", state)
+	}
+
+	// Out-of-range coordinates are clamped, facing is wrapped and unknown
+	// animation names become idle.
+	time.Sleep(stateInterval + 10*time.Millisecond)
+	host.send(map[string]interface{}{"type": "state", "x": 500.0, "y": -500.0, "facing": 4 * math.Pi, "anim": "DANCE!!"})
+	clamped := guest.readType("state")
+	if clamped["x"] != coordLimit || clamped["y"] != -coordLimit || clamped["facing"] != 0.0 || clamped["anim"] != "idle" {
+		t.Fatalf("clamped state = %#v", clamped)
+	}
+
+	// A player joining later receives the current pose in the room snapshot.
+	late := dial(t, srv)
+	late.send(map[string]interface{}{"type": "join_room", "room": code, "player": "Sasuke", "character": "2nrx"})
+	lateRoom := roomPayload(t, late.readType("room"))
+	found := false
+	for _, value := range playersOf(t, lateRoom) {
+		player, _ := value.(map[string]interface{})
+		if player["id"] != host.id {
+			continue
+		}
+		found = true
+		if player["x"] != coordLimit || player["y"] != -coordLimit || player["anim"] != "idle" {
+			t.Fatalf("snapshot pose = %#v", player)
+		}
+	}
+	if !found {
+		t.Fatal("host missing from late join snapshot")
+	}
+}
+
+func TestStateSanitizers(t *testing.T) {
+	if got := sanitizeMapID(" Ego Kabukicho!! "); got != "egokabukicho" {
+		t.Fatalf("sanitizeMapID = %q", got)
+	}
+	if got := sanitizeMapID(""); got != defaultMap {
+		t.Fatalf("empty map = %q, want %q", got, defaultMap)
+	}
+	if got := normalizeAnim(" RUN "); got != "run" {
+		t.Fatalf("normalizeAnim RUN = %q", got)
+	}
+	if got := normalizeAnim("emote:Victory Dance"); got != "emote:victorydance" {
+		t.Fatalf("normalizeAnim emote = %q", got)
+	}
+	if got := normalizeAnim("explode"); got != animIdle {
+		t.Fatalf("normalizeAnim invalid = %q", got)
+	}
+	x, y, facing := quantizeState(math.NaN(), math.Inf(1), -4*math.Pi)
+	if x != 0 || y != 0 || facing != 0 {
+		t.Fatalf("quantizeState = %v %v %v", x, y, facing)
+	}
+}
+
+func TestStateThrottleDropsExtraSamples(t *testing.T) {
+	h, srv := newTestServer(t)
+
+	c := dial(t, srv)
+	c.send(map[string]interface{}{"type": "create_room", "name": "Sala", "player": "Diego", "character": "2nrx"})
+	c.readType("room")
+
+	h.mu.RLock()
+	p := h.players[c.id]
+	h.mu.RUnlock()
+
+	// The second sample arrives inside stateInterval, so only the first may
+	// reach the room state/broadcast.
+	h.setState(p, clientMsg{Type: "state", X: 1, Y: 2, Anim: "walk"})
+	h.setState(p, clientMsg{Type: "state", X: 9, Y: 9, Anim: "run"})
+
+	r := roomForPlayer(t, h, c.id)
+	r.mu.RLock()
+	state := r.States[c.id]
+	r.mu.RUnlock()
+	if state.X != 1 || state.Y != 2 || state.Anim != "walk" {
+		t.Fatalf("throttled state = %#v, want first sample", state)
 	}
 }
 
